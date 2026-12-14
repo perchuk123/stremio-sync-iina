@@ -14,7 +14,7 @@ let disk = {};
 let online = false;
 let rejectWrite = false;
 let position = 0;
-let title = "Fool Night S01E07";
+let title = "Fool_Night_Season_1_EP7_1920_1080_audio_Japanese";
 let cloud = {
   _id: seriesId, type: "series", name: "Fool Night",
   state: { watched: episodes[5].id + ":6:" + zlib.deflateSync(Buffer.from([63, 0])).toString("base64") }

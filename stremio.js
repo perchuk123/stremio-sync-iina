@@ -50,7 +50,7 @@ function parseTitle(raw) {
   value = value.replace(/^www\.[a-z0-9.-]+\.[a-z]{2,}\s*[-–]\s*/i, "");
   value = value.replace(/^(?:\s*\[[^\]\r\n]+\]\s*[-–—]?\s*)+(?=\S)/, "");
   value = value.replace(/\.(mkv|mp4|avi|mov|m3u8|ts|webm)$/i, "").replace(/[._]/g, " ");
-  const episode = value.match(/\bS(\d{1,2})\s*EP?(\d{1,3})(?!\d)/i) ||
+  const episode = value.match(/\b(?:S|Season\s+)(\d{1,2})\s*E(?:pisode\s*|P\s*|\s*)(\d{1,3})(?!\d)/i) ||
                   value.match(/\b(\d{1,2})x(\d{1,3})(?!\d)/i);
   const release = /\b(2160p|1080p|720p|4k|uhd|blu[ -]?ray|remux|web[ -]?dl|webrip|hdr\d*|hevc|x26[45])\b/i.exec(value);
   const end = episode ? episode.index : release ? release.index : value.length;
