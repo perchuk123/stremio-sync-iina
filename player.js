@@ -97,7 +97,7 @@ function capture(playback) {
 }
 
 function save(playback) {
-  if (!playback || !playback.match || playback.skipSync || playback.blockSave || playback.position < 1 ||
+  if (!playback || !playback.match || playback.skipSync || playback.blockSave || playback.position < 5 ||
       session() !== playback.authKey ||
       !playback.duration || playback.savedAt === Math.floor(playback.position)) return;
   playback.savedAt = Math.floor(playback.position);
@@ -136,12 +136,15 @@ function update(playback) {
 
   if (playback.blockSave) {
     const offset = playback.match.offset;
-    if (playback.position >= offset - 0.35) {
+    const nearOffset = playback.position >= offset - 1 && playback.position <= offset + 4;
+    if (nearOffset) {
       if (playback.attempts) core.osd("Resumed from Stremio");
       playback.blockSave = false;
     } else if (Date.now() > playback.seekUntil) {
       if (!playback.seekExpired) log.log("Could not verify the Stremio resume position.");
       playback.seekExpired = true;
+      // Keep the cloud bookmark when a stream cannot seek to it.
+      if (playback.position >= offset) playback.blockSave = false;
     } else if (playback.duration && mpv.getFlag("seekable") &&
                playback.attempts < 3 && Date.now() >= playback.nextSeek) {
       playback.attempts += 1;
@@ -158,9 +161,14 @@ function update(playback) {
 
 function setMatch(playback, match) {
   playback.match = match;
-  playback.blockSave = match.offset > 0 && match.offset < playback.duration * 0.90 &&
-                       playback.position < match.offset - 0.35;
-  playback.seekUntil = Date.now() + (playback.position < 15 ? 30000 : 0);
+  const hasOffset = match.offset >= 1 && match.offset < playback.duration * 0.90;
+  const withinStartup = Date.now() < playback.startedAt + 60000;
+  const nearOffset = playback.position >= match.offset - 1 && playback.position <= match.offset + 4;
+  playback.blockSave = hasOffset && !nearOffset && (withinStartup || playback.position < match.offset);
+  playback.seekUntil = withinStartup ? Date.now() + 30000 : Date.now();
+  playback.attempts = 0;
+  playback.nextSeek = 0;
+  playback.seekExpired = false;
 }
 
 async function resolve(playback) {
@@ -172,7 +180,7 @@ async function resolve(playback) {
     const path = mpv.getString("path");
     const titles = [mpv.getString("media-title"), mpv.getString("filename"), path, streamName(path)];
     playback.titles = titles;
-    if (!playback.filenameChecked) {
+    if (!playback.episodeName && path && (!playback.filenameChecked || playback.lookups === 3)) {
       playback.episodeName = await episodeFilename(path, titles);
       playback.filenameChecked = true;
       if (playing !== playback) return;
@@ -180,7 +188,7 @@ async function resolve(playback) {
     const match = await identify(playback.authKey, [playback.episodeName, ...titles]);
     if (playing !== playback) return;
     if (!match) {
-      playback.needsChoice = true;
+      playback.needsChoice = playback.lookups >= 3;
       return;
     }
     if (!playback.skipSync && !playback.match && choice?.playback !== playback) setMatch(playback, match);
@@ -199,8 +207,9 @@ function begin() {
   finish();
   const authKey = session();
   if (!authKey) return;
+  const startedAt = Date.now();
   const playback = {
-    authKey, position: 0, duration: 0, nextSave: Date.now() + 30000,
+    authKey, startedAt, position: 0, duration: 0, nextSave: startedAt + 30000,
     attempts: 0, nextSeek: 0, lookups: 0, nextLookup: 0
   };
   playing = playback;
