@@ -1,0 +1,123 @@
+const { core, event, mpv, global, console: log } = iina;
+const { identify, session, episodeFilename } = require("./stremio.js");
+let playing = null;
+
+function capture(playback) {
+  const pos = mpv.getNumber("time-pos");
+  const duration = mpv.getNumber("duration");
+  if (pos >= 0 && duration > 0) {
+    playback.position = pos;
+    playback.duration = duration;
+  }
+}
+
+function save(playback) {
+  if (!playback || !playback.match || playback.blockSave || playback.position < 1 ||
+      session() !== playback.authKey ||
+      !playback.duration || playback.savedAt === Math.floor(playback.position)) return;
+  playback.savedAt = Math.floor(playback.position);
+  global.postMessage("save-progress", {
+    item: playback.match.item,
+    videoId: playback.match.videoId,
+    season: playback.match.season,
+    episode: playback.match.episode,
+    duration: playback.duration,
+    position: playback.position
+  });
+}
+
+function finish() {
+  if (!playing) return;
+  save(playing);
+  clearInterval(playing.timer);
+  playing = null;
+}
+
+function update(playback) {
+  if (playing !== playback) return;
+  capture(playback);
+  if (!playback.match) {
+    resolve(playback);
+    return;
+  }
+
+  if (playback.blockSave) {
+    const offset = playback.match.offset;
+    if (playback.position >= offset - 0.35) {
+      if (playback.attempts) core.osd("Resumed from Stremio");
+      playback.blockSave = false;
+    } else if (Date.now() > playback.seekUntil) {
+      if (!playback.seekExpired) log.log("Could not verify the Stremio resume position.");
+      playback.seekExpired = true;
+    } else if (playback.duration && mpv.getFlag("seekable") &&
+               playback.attempts < 3 && Date.now() >= playback.nextSeek) {
+      playback.attempts += 1;
+      playback.nextSeek = Date.now() + 7000;
+      mpv.command("seek", [String(offset), "absolute+exact"]);
+    }
+  }
+
+  if (mpv.getFlag("pause") || Date.now() >= playback.nextSave) {
+    save(playback);
+    playback.nextSave = Date.now() + 30000;
+  }
+}
+
+async function resolve(playback) {
+  if (playback.resolving || playback.lookups >= 3 || Date.now() < playback.nextLookup) return;
+  if (playback.duration <= 60) return;
+  playback.resolving = true;
+  playback.lookups += 1;
+  try {
+    const path = mpv.getString("path");
+    const titles = [mpv.getString("media-title"), mpv.getString("filename"), path];
+    if (!playback.filenameChecked) {
+      playback.episodeName = await episodeFilename(path, titles);
+      playback.filenameChecked = true;
+      if (playing !== playback) return;
+    }
+    const match = await identify(playback.authKey, [playback.episodeName, ...titles]);
+    if (playing !== playback) return;
+    if (!match) {
+      if (playback.lookups >= 3) log.log("No matching Stremio title for this video.");
+      return;
+    }
+    playback.match = match;
+    playback.blockSave = match.offset > 0 && match.offset < playback.duration * 0.90 &&
+                         playback.position < match.offset - 0.35;
+    playback.seekUntil = Date.now() + (playback.position < 15 ? 30000 : 0);
+  } catch (_) {
+    if (playback.lookups >= 3) log.log("Could not read the Stremio library. Check the account connection.");
+  } finally {
+    playback.resolving = false;
+    playback.nextLookup = Date.now() + 2000;
+  }
+}
+
+function begin() {
+  finish();
+  const authKey = session();
+  if (!authKey) return;
+  const playback = {
+    authKey, position: 0, duration: 0, nextSave: Date.now() + 30000,
+    attempts: 0, nextSeek: 0, lookups: 0, nextLookup: 0
+  };
+  playing = playback;
+  playback.timer = setInterval(() => update(playback), 500);
+  update(playback);
+}
+
+event.on("mpv.start-file", finish);
+event.on("mpv.file-loaded", begin);
+event.on("mpv.end-file", finish);
+event.on("iina.window-will-close", finish);
+event.on("mpv.pause.changed", paused => {
+  if (paused && playing) update(playing);
+});
+global.onMessage("account-changed", () => {
+  if (playing) {
+    clearInterval(playing.timer);
+    playing = null;
+  }
+  if (!mpv.getFlag("idle-active") && mpv.getNumber("duration") > 0) begin();
+});

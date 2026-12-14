@@ -1,0 +1,24 @@
+{
+  "name": "Stremio Watch Sync",
+  "version": "1.1.2",
+  "identifier": "org.stremiowatchsync.iina",
+  "author": {
+    "name": "Stremio Watch Sync contributors"
+  },
+  "description": "Save and resume Stremio watch progress from IINA.",
+  "entry": "player.js",
+  "globalEntry": "global.js",
+  "helpPage": "help.html",
+  "permissions": [
+    "network-request",
+    "file-system",
+    "show-alert",
+    "show-osd"
+  ],
+  "allowedDomains": [
+    "api.strem.io",
+    "v3-cinemeta.strem.io"
+  ],
+  "ghRepo": "perchuk123/stremio-sync-iina",
+  "ghVersion": 112
+}

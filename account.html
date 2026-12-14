@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stremio Account</title>
+<style>
+  :root { color-scheme: light dark; font: 14px -apple-system, system-ui, sans-serif; }
+  body { margin: 24px 28px; }
+  h1 { font-size: 19px; margin: 0 0 14px; }
+  label { display: grid; gap: 4px; margin-bottom: 10px; }
+  input { font: inherit; padding: 5px 7px; }
+  button { font: inherit; padding: 4px 12px; }
+  p { margin: 10px 0; }
+</style>
+<h1>Stremio Account</h1>
+<form id="login" hidden>
+  <label>Email <input id="email" type="email" autocomplete="username" required></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+  <button>Sign In</button>
+</form>
+<button id="logout" hidden>Sign Out</button>
+<p id="status" role="status">Checking your Stremio connection…</p>
+<script src="account.js"></script>
+</html>

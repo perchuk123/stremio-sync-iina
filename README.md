@@ -1,2 +1,18 @@
-# stremio-watch-sync-iina
-IINA plugin for macOS that saves and resumes Stremio watch progress for movies, TV, and anime, with episode-by-episode watched status.
+# Stremio Watch Sync for IINA
+
+Save and resume Stremio progress for movies, TV, and anime played in IINA on macOS. Finished episodes are marked watched individually. The plugin runs inside IINA without a Python daemon or LaunchAgent.
+
+## Install from GitHub
+
+1. In IINA, open **Settings → Plugins → Get Plugins → Install from GitHub**.
+2. Enter `https://github.com/perchuk123/stremio-sync-iina`.
+3. Choose **Plugin → Stremio Watch Sync → Stremio Account** and sign in to Stremio.
+4. Copy a stream link from Stremio and choose **Open Copied Stream** in the plugin menu.
+
+You can also download the `.iinaplgz` installer from [GitHub Releases](https://github.com/perchuk123/stremio-sync-iina/releases/latest).
+
+## Updates
+
+IINA can check GitHub for newer versions and prompt you to install them. If you installed version 1.1.1 or earlier, install version 1.1.2 once to receive future update checks.
+
+Resume requires a seekable stream and an identifiable title or episode. Tested with IINA 1.5.2.

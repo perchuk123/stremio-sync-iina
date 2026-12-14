@@ -1,0 +1,164 @@
+const { http, utils } = iina;
+const service = "Stremio Watch Sync";
+const account = "session";
+
+function token() {
+  return utils.keychainRead(service, account) || "";
+}
+
+function storeToken(value) {
+  if (utils.keychainWrite(service, account, value || "signed-out") !== true) {
+    throw new Error("Could not update the macOS Keychain.");
+  }
+}
+
+function session() {
+  const value = token();
+  return value === "signed-out" ? "" : value;
+}
+
+async function api(method, data) {
+  const response = await http.post("https://api.strem.io/api/" + method, {
+    headers: { "Content-Type": "application/json" },
+    data
+  });
+  const body = response.data || JSON.parse(response.text);
+  if (!body || body.error != null || !("result" in body)) {
+    throw new Error("Stremio rejected " + method + ".");
+  }
+  return body.result;
+}
+
+async function library(authKey) {
+  const result = await api("datastoreGet", { authKey, collection: "libraryItem", all: true });
+  if (!Array.isArray(result)) throw new Error("Unexpected Stremio library response.");
+  return result;
+}
+
+function normalize(text) {
+  return String(text || "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+function parseTitle(raw) {
+  if (!raw) return null;
+  let value = raw;
+  if (/^https?:\/\//i.test(value)) {
+    value = value.split(/[?#]/, 1)[0].split("/").pop();
+  }
+  try { value = decodeURIComponent(value); } catch (_) {}
+  value = value.replace(/^www\.[a-z0-9.-]+\.[a-z]{2,}\s*[-–]\s*/i, "");
+  value = value.replace(/\.(mkv|mp4|avi|mov|m3u8|ts|webm)$/i, "").replace(/[._]/g, " ");
+  const episode = value.match(/\bS(\d{1,2})\s*EP?(\d{1,3})(?!\d)/i) ||
+                  value.match(/\b(\d{1,2})x(\d{1,3})(?!\d)/i);
+  const release = /\b(2160p|1080p|720p|4k|uhd|blu[ -]?ray|remux|web[ -]?dl|webrip|hdr\d*|hevc|x26[45])\b/i.exec(value);
+  const end = episode ? episode.index : release ? release.index : value.length;
+  const label = value.slice(0, end).replace(/[\s()[\]-]+$/g, "").trim();
+  const dated = label.match(/^(.+?)\s+\(?(19\d{2}|20\d{2})\)?$/) ||
+    (!episode && (release || /\((19\d{2}|20\d{2})\)/.test(label))
+      ? label.match(/^(.+?)\s+\(?(19\d{2}|20\d{2})\)?(?=\s|$)/)
+      : null);
+  return {
+    name: dated ? dated[1] : label,
+    year: dated ? dated[2] : "",
+    type: episode ? "series" : "movie",
+    season: episode ? Number(episode[1]) : null,
+    episode: episode ? Number(episode[2]) : null,
+    id: (value.match(/\btt\d{5,}\b/) || [])[0]
+  };
+}
+
+function episodeFromFilename(value) {
+  return parseTitle(value)?.type === "series" ? value : null;
+}
+
+function queryFilename(url) {
+  const field = /[?&]filename=([^&#]*)/i.exec(url);
+  if (!field) return null;
+  try { return decodeURIComponent(field[1].replace(/\+/g, " ")); }
+  catch (_) { return null; }
+}
+
+async function episodeFilename(path, titles) {
+  const local = titles.find(episodeFromFilename);
+  if (local) return local;
+  const host = /^https:\/\/([a-z0-9.-]+)(?=[:/?#]|$)/i.exec(path || "")?.[1].toLowerCase();
+  if (!host || (host !== "aiostreams.elfhosted.com" && !host.endsWith(".tb-cdn.io"))) return null;
+  const embedded = episodeFromFilename(queryFilename(path));
+  if (embedded) return embedded;
+  try {
+    const response = await utils.exec("/usr/bin/curl", [
+      "--disable", "--silent", "--show-error", "--fail", "--head", "--location",
+      "--max-redirs", "5", "--max-time", "4", "--proto", "=https", "--proto-redir", "=https",
+      "--write-out", "\n%{url_effective}", "--", path
+    ]);
+    if (response.status !== 0) return null;
+    const lines = response.stdout.trimEnd().split(/\r?\n/);
+    const finalUrl = lines.pop() || "";
+    const disposition = lines.reverse().find(line => /^content-disposition:/i.test(line));
+    if (disposition) {
+      const encoded = /(?:^|;)\s*filename\*=utf-8'[^']*'([^;]+)/i.exec(disposition);
+      const plain = /(?:^|;)\s*filename=(?:"([^"]+)"|([^;]+))/i.exec(disposition);
+      let filename = plain && (plain[1] || plain[2].trim());
+      if (encoded) {
+        try { filename = decodeURIComponent(encoded[1].trim()); } catch (_) {}
+      }
+      if (episodeFromFilename(filename)) return filename;
+    }
+    return episodeFromFilename(queryFilename(finalUrl));
+  } catch (_) {
+    return null;
+  }
+}
+
+async function identify(authKey, names) {
+  const candidates = names.map(parseTitle).filter(value => value && normalize(value.name));
+  candidates.sort((a, b) => Number(b.type === "series") - Number(a.type === "series"));
+  if (!candidates.length) return null;
+  const items = await library(authKey);
+  const tried = new Set();
+  for (const candidate of candidates) {
+    const { name, year, type, season, episode, id } = candidate;
+    if (candidates[0].type === "series" && type !== "series") break;
+    const key = JSON.stringify(candidate);
+    if (tried.has(key)) continue;
+    tried.add(key);
+
+    const matching = items.filter(item => item.type === type && (
+      id ? item._id === id : normalize(item.name) === normalize(name)
+    ));
+    let item = matching.length === 1 && !year ? matching[0] : null;
+    if (!item) {
+      try {
+        const response = await http.get(
+          "https://v3-cinemeta.strem.io/catalog/" + type +
+          "/top/search=" + encodeURIComponent(name) + ".json"
+        );
+        const body = response.data || JSON.parse(response.text);
+        const matches = (body.metas || []).filter(meta =>
+          (id ? meta.id === id : normalize(meta.name) === normalize(name)) &&
+          (!year || String(meta.releaseInfo || meta.year || "").slice(0, 4) === year)
+        );
+        if (matches.length === 1) {
+          const meta = matches[0];
+          item = items.find(entry => entry._id === meta.id) || {
+            _id: meta.id, name: meta.name, type, poster: meta.poster || "",
+            posterShape: "poster", removed: false, temp: false,
+            _ctime: new Date().toISOString(), state: {}
+          };
+        }
+      } catch (_) {
+        // An unavailable metadata lookup does not invalidate other title candidates.
+      }
+    }
+    if (!item) continue;
+    const videoId = type === "series" ? [item._id, season, episode].join(":") : item._id;
+    const state = item.state || {};
+    const sameVideo = type === "movie" || (state.video_id
+      ? state.video_id === videoId
+      : String(state.season) === String(season) && String(state.episode) === String(episode));
+    return { item, videoId, season, episode, offset: sameVideo ? Number(state.timeOffset) / 1000 : 0 };
+  }
+  return null;
+}
+
+module.exports = { api, library, identify, session, storeToken, episodeFilename };
