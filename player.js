@@ -31,7 +31,10 @@ async function chooseEpisode(playback) {
     standaloneWindow.loadFile("episode-picker.html");
     standaloneWindow.onMessage("ready", sendChoices);
     standaloneWindow.onMessage("skip", () => {
-      if (choice) choice.playback.skipSync = true;
+      if (choice) {
+        choice.playback.skipSync = true;
+        if (choice.playback.localKey) global.postMessage("discard-local-progress", choice.playback.localKey);
+      }
       closePicker();
     });
     standaloneWindow.onMessage("confirm", async ({ id, manual }) => {
@@ -90,7 +93,7 @@ menu.addItem(menu.item("Choose Stremio Episode…", () => {
 function capture(playback) {
   const pos = mpv.getNumber("time-pos");
   const duration = mpv.getNumber("duration");
-  if (pos >= 0 && duration > 0) {
+  if (typeof pos === "number" && pos >= 0 && duration > 0) {
     playback.position = pos;
     playback.duration = duration;
   }
@@ -107,14 +110,28 @@ function save(playback) {
     season: playback.match.season,
     episode: playback.match.episode,
     duration: playback.duration,
-    position: playback.position
+    position: playback.position,
+    localKey: playback.localKey
+  });
+}
+
+function checkpointLocal(playback, finished = false) {
+  if (!playback.localKey || playback.skipSync || playback.match || playback.position < 5 ||
+      playback.duration <= 60 || session() !== playback.authKey) return;
+  const position = Math.floor(playback.position);
+  if (!finished && playback.localCheckpoint === position) return;
+  playback.localCheckpoint = position;
+  global.postMessage("local-progress", {
+    key: playback.localKey, titles: playback.localTitles, position: playback.position,
+    duration: playback.duration, capturedAt: Date.now(), finished
   });
 }
 
 function finish() {
   if (!playing) return;
   save(playing);
-  if (!playing.match && !playing.prompted && playing.position >= 8 && playing.duration > 60) {
+  checkpointLocal(playing, true);
+  if (!playing.localKey && !playing.match && !playing.prompted && playing.position >= 8 && playing.duration > 60) {
     chooseEpisode(playing);
   }
   clearInterval(playing.timer);
@@ -125,6 +142,10 @@ function update(playback) {
   if (playing !== playback) return;
   capture(playback);
   if (!playback.match) {
+    if (mpv.getFlag("pause") || Date.now() >= playback.nextLocalSave) {
+      checkpointLocal(playback);
+      playback.nextLocalSave = Date.now() + 5000;
+    }
     if (playback.needsChoice && !playback.prompted && playback.duration > 60 &&
         (playback.position >= 12 || (playback.position >= 1 && mpv.getFlag("pause")))) {
       chooseEpisode(playback);
@@ -161,6 +182,7 @@ function update(playback) {
 
 function setMatch(playback, match) {
   playback.match = match;
+  if (playback.localKey) global.postMessage("discard-local-progress", playback.localKey);
   const hasOffset = match.offset >= 1 && match.offset < playback.duration * 0.90;
   const withinStartup = Date.now() < playback.startedAt + 60000;
   const nearOffset = playback.position >= match.offset - 1 && playback.position <= match.offset + 4;
@@ -193,13 +215,16 @@ async function resolve(playback) {
     }
     if (!playback.skipSync && !playback.match && choice?.playback !== playback) setMatch(playback, match);
   } catch (_) {
-    if (playback.lookups >= 3) {
+    if (playback.lookups >= 3 && playback.localKey) {
+      playback.lookups = 0;
+      playback.nextLookup = Date.now() + 30000;
+    } else if (playback.lookups >= 3) {
       playback.needsChoice = true;
       log.log("Could not verify the Stremio episode automatically.");
     }
   } finally {
     playback.resolving = false;
-    playback.nextLookup = Date.now() + 2000;
+    playback.nextLookup = Math.max(playback.nextLookup, Date.now() + 2000);
   }
 }
 
@@ -208,9 +233,14 @@ function begin() {
   const authKey = session();
   if (!authKey) return;
   const startedAt = Date.now();
+  const path = mpv.getString("path") || "";
+  const filename = mpv.getString("filename") || "";
+  const local = path.startsWith("file://") || (path && !/^[a-z][a-z0-9+.-]*:/i.test(path));
   const playback = {
     authKey, startedAt, position: 0, duration: 0, nextSave: startedAt + 30000,
-    attempts: 0, nextSeek: 0, lookups: 0, nextLookup: 0
+    attempts: 0, nextSeek: 0, lookups: 0, nextLookup: 0, nextLocalSave: startedAt,
+    localKey: local ? path : null,
+    localTitles: local ? [mpv.getString("media-title"), filename || path.split("/").pop()].filter(Boolean) : []
   };
   playing = playback;
   playback.timer = setInterval(() => update(playback), 500);
@@ -220,9 +250,15 @@ function begin() {
 event.on("mpv.start-file", finish);
 event.on("mpv.file-loaded", begin);
 event.on("mpv.end-file", finish);
-event.on("iina.window-will-close", finish);
+event.on("iina.window-will-close", () => {
+  if (playing) capture(playing);
+  finish();
+});
 event.on("mpv.pause.changed", paused => {
-  if (paused && playing) update(playing);
+  if (!paused || !playing) return;
+  capture(playing);
+  checkpointLocal(playing);
+  update(playing);
 });
 global.onMessage("account-changed", () => {
   if (choice) closePicker();

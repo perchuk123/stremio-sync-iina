@@ -15,6 +15,12 @@ You can also download the `.iinaplgz` installer from [GitHub Releases](https://g
 
 The plugin verifies a series episode against Cinemeta before writing progress. If the match is uncertain, IINA offers a picker with likely episodes. You can also enter a title such as `Blue Box S02E03` or an IMDb-based Stremio video ID such as `tt32639706:2:3`. Choose **Skip Sync** to keep the playback position in IINA only. Use **Plugin → Stremio Watch Sync → Choose Stremio Episode** to open the picker manually.
 
+## Watching downloaded episodes offline
+
+Sign in to the plugin before going offline. Open the downloaded video in IINA. The plugin checkpoints progress during playback and saves it on pause and close. After reconnecting, open IINA if you quit it. The plugin retries in the background while IINA runs.
+
+Keep the show name and season/episode number in the filename for automatic verification. If the episode can't be verified automatically, use **Plugin → Stremio Watch Sync → Review Offline Progress** to confirm it. Newer Stremio bookmarks are preserved. Signing out clears queued progress for that account.
+
 ## Updates
 
 IINA can check GitHub for newer versions and prompt you to install them. If you installed version 1.1.1 or earlier, install version 1.1.2 once to receive future update checks.

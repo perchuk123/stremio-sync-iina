@@ -1,6 +1,6 @@
 {
   "name": "Stremio Watch Sync",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "identifier": "org.stremiowatchsync.iina",
   "author": {
     "name": "Stremio Watch Sync contributors"
@@ -20,5 +20,5 @@
     "v3-cinemeta.strem.io"
   ],
   "ghRepo": "perchuk123/stremio-sync-iina",
-  "ghVersion": 121
+  "ghVersion": 130
 }

@@ -1,10 +1,25 @@
-const { menu, standaloneWindow, utils, global, console: log } = iina;
-const { api, library, session, storeToken } = require("./stremio.js");
+const { menu, standaloneWindow, utils, global, preferences, console: log } = iina;
+const { api, library, session, storeToken, identify, episodeOptions, confirmedEpisode } = require("./stremio.js");
 const { episodeIds, markEpisode } = require("./watched.js");
 let accountWindowLoaded = false;
 let accountBusy = false;
-let writes = Promise.resolve();
-const latest = new Map();
+const queueKey = "offline-progress-v1";
+const queue = new Map(JSON.parse(preferences.get(queueKey) || "[]"));
+const activeFiles = new Set();
+let flushing = false;
+let reviewing = null;
+
+function persistQueue() {
+  preferences.set(queueKey, JSON.stringify(Array.from(queue)));
+  preferences.sync();
+}
+
+function resetQueue() {
+  queue.clear();
+  activeFiles.clear();
+  reviewing = null;
+  persistQueue();
+}
 
 function showState(message) {
   standaloneWindow.postMessage("account-state", { connected: Boolean(session()), message });
@@ -21,6 +36,7 @@ function registerAccountMessages() {
       if (!email || typeof password !== "string" || !password) throw new Error();
       const result = await api("login", { email, password });
       if (!result || typeof result.authKey !== "string" || !result.authKey) throw new Error();
+      if (result.authKey !== session()) resetQueue();
       storeToken(result.authKey);
       global.postMessage(null, "account-changed", null);
       showState("Connected to Stremio.");
@@ -34,6 +50,7 @@ function registerAccountMessages() {
     if (accountBusy) return;
     try {
       storeToken("");
+      resetQueue();
       global.postMessage(null, "account-changed", null);
       showState("Signed out.");
     } catch (_) {
@@ -43,6 +60,7 @@ function registerAccountMessages() {
 }
 
 menu.addItem(menu.item("Stremio Account…", () => {
+  reviewing = null;
   if (!accountWindowLoaded) {
     standaloneWindow.loadFile("account.html");
     registerAccountMessages();
@@ -66,59 +84,151 @@ menu.addItem(menu.item("Open Copied Stream", async () => {
   }
 }));
 
-global.onMessage("save-progress", snapshot => {
-  const authKey = session();
-  if (!authKey || !snapshot || !snapshot.item || !snapshot.item._id) return;
+async function writeProgress(authKey, snapshot, stillCurrent) {
   const itemId = snapshot.item._id;
-  const saveKey = snapshot.videoId;
-  latest.set(saveKey, snapshot);
-  writes = writes.then(async () => {
-    if (latest.get(saveKey) !== snapshot) return;
-    try {
-      if (authKey !== session()) return;
-      const items = await library(authKey);
-      if (authKey !== session() || latest.get(saveKey) !== snapshot) return;
-      const item = items.find(entry => entry._id === itemId) || snapshot.item;
-      const state = item.state || {};
-      const duration = Math.round(snapshot.duration * 1000);
-      const position = Math.round(Math.min(snapshot.position, snapshot.duration) * 1000);
-      if (!(duration > 0 && position >= 1000)) return;
-      const finished = position >= duration * 0.90;
-      const series = item.type === "series";
-      if (!series && state.video_id === snapshot.videoId && state.flaggedWatched === 1 && finished) return;
-      item.state = Object.assign({}, state, {
-        video_id: snapshot.videoId,
-        timeOffset: position,
-        duration,
-        lastWatched: new Date().toISOString()
-      });
-      if (series) {
-        item.state.season = snapshot.season;
-        item.state.episode = snapshot.episode;
-        item.state.flaggedWatched = 0;
-        if (finished) {
-          try {
-            const ids = await episodeIds(itemId);
-            item.state.watched = markEpisode(state.watched, ids, snapshot.videoId);
-            item.state.timeOffset = 0;
-          } catch (_) {
-            log.log("Could not safely mark the episode watched. Keeping its playback position.");
-          }
-        }
-      } else {
-        item.state.timeOffset = finished ? 0 : position;
-        item.state.flaggedWatched = finished ? 1 : 0;
-        item.state.timesWatched = Number(state.timesWatched || 0) + (finished ? 1 : 0);
+  const items = await library(authKey);
+  if (!stillCurrent()) return;
+  const item = items.find(entry => entry._id === itemId) || snapshot.item;
+  const state = item.state || {};
+  const duration = Math.round(snapshot.duration * 1000);
+  const position = Math.round(Math.min(snapshot.position, snapshot.duration) * 1000);
+  if (!(duration > 0 && position >= 1000)) return;
+  const finished = position >= duration * 0.90;
+  const series = item.type === "series";
+  const newerBookmark = Date.parse(state.lastWatched) > snapshot.capturedAt;
+  if (newerBookmark && (!series || !finished)) return;
+  if (!series && state.video_id === snapshot.videoId && state.flaggedWatched === 1 && finished) return;
+
+  item.state = newerBookmark ? { ...state } : Object.assign({}, state, {
+    video_id: snapshot.videoId, timeOffset: position, duration,
+    lastWatched: new Date(snapshot.capturedAt).toISOString()
+  });
+  if (series) {
+    if (!newerBookmark) {
+      item.state.season = snapshot.season;
+      item.state.episode = snapshot.episode;
+      item.state.flaggedWatched = 0;
+    }
+    if (finished) {
+      try {
+        const ids = await episodeIds(itemId);
+        item.state.watched = markEpisode(state.watched, ids, snapshot.videoId);
+        if (!newerBookmark) item.state.timeOffset = 0;
+      } catch (error) {
+        if (snapshot.localKey) throw error;
+        log.log("Could not safely mark the episode watched. Keeping its playback position.");
       }
-      if (authKey !== session() || latest.get(saveKey) !== snapshot) return;
-      item.removed = false;
-      item._mtime = item.state.lastWatched;
-      await api("datastorePut", { authKey, collection: "libraryItem", changes: [item] });
-      log.log("Saved watch progress to Stremio.");
+    }
+  } else {
+    item.state.timeOffset = finished ? 0 : position;
+    item.state.flaggedWatched = finished ? 1 : 0;
+    item.state.timesWatched = Number(state.timesWatched || 0) + (finished ? 1 : 0);
+  }
+  if (!stillCurrent()) return;
+  item.removed = false;
+  item._mtime = new Date().toISOString();
+  await api("datastorePut", { authKey, collection: "libraryItem", changes: [item] });
+  log.log("Saved watch progress to Stremio.");
+}
+
+async function flushQueue() {
+  const authKey = session();
+  if (flushing || !authKey) return;
+  flushing = true;
+  try {
+    for (const [key, entry] of Array.from(queue).sort((a, b) => a[1].capturedAt - b[1].capturedAt)) {
+      const current = () => authKey === session() && queue.get(key) === entry;
+      if (!current() || activeFiles.has(key) || reviewing?.entry === entry) continue;
+      try {
+        const match = entry.item ? entry : await identify(authKey, entry.titles);
+        // Deferred episode progress requires an episode identity or explicit confirmation.
+        if (!match || (!entry.item && match.item.type !== "series")) continue;
+        if (!current()) continue;
+        await writeProgress(authKey, { ...entry, ...match }, current);
+        if (current()) {
+          queue.delete(key);
+          persistQueue();
+        }
+      } catch (_) {
+        log.log("Stremio progress is queued for another attempt.");
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+}
+
+global.onMessage("local-progress", ({ key, finished, ...snapshot }) => {
+  if (!session()) return;
+  if (finished) activeFiles.delete(key);
+  else activeFiles.add(key);
+  queue.set(key, { ...snapshot, localKey: key });
+  persistQueue();
+  if (finished) flushQueue();
+});
+
+global.onMessage("discard-local-progress", key => {
+  activeFiles.delete(key);
+  if (queue.delete(key)) persistQueue();
+});
+
+global.onMessage("save-progress", snapshot => {
+  if (!session() || !snapshot?.item?._id) return;
+  if (snapshot.localKey) {
+    activeFiles.delete(snapshot.localKey);
+    queue.delete(snapshot.localKey);
+  }
+  queue.set(snapshot.videoId, { ...snapshot, capturedAt: Date.now() });
+  persistQueue();
+  flushQueue();
+});
+
+menu.addItem(menu.item("Review Offline Progress…", async () => {
+  const authKey = session();
+  const pending = Array.from(queue.values()).find(entry => !entry.item && !activeFiles.has(entry.localKey));
+  if (!authKey || !pending) {
+    utils.ask("There is no offline episode waiting for confirmation.");
+    return;
+  }
+  const review = { entry: pending, options: [] };
+  reviewing = review;
+  accountWindowLoaded = false;
+  standaloneWindow.loadFile("episode-picker.html");
+  standaloneWindow.setProperty({ title: "Review Offline Progress" });
+  standaloneWindow.setFrame(510, 280, null, null);
+  const show = () => standaloneWindow.postMessage("choices", {
+    entries: review.options.map(({ id, label }) => ({ id, label })),
+    message: "Confirm the episode for " + pending.titles[pending.titles.length - 1]
+  });
+  const close = () => {
+    reviewing = null;
+    standaloneWindow.close();
+  };
+  standaloneWindow.onMessage("ready", show);
+  standaloneWindow.onMessage("skip", () => {
+    if (queue.get(pending.localKey) === pending) queue.delete(pending.localKey);
+    persistQueue();
+    close();
+  });
+  standaloneWindow.onMessage("confirm", async ({ id, manual }) => {
+    try {
+      const match = manual ? await confirmedEpisode(authKey, manual) :
+        review.options.find(option => option.id === id)?.match;
+      if (reviewing !== review || authKey !== session()) return;
+      if (!match || queue.get(pending.localKey) !== pending) throw new Error();
+      queue.set(pending.localKey, { ...pending, ...match, titles: undefined });
+      persistQueue();
+      close();
+      flushQueue();
     } catch (_) {
-      log.log("Could not save watch progress to Stremio.");
-    } finally {
-      if (latest.get(saveKey) === snapshot) latest.delete(saveKey);
+      if (reviewing === review) standaloneWindow.postMessage("error", "Could not verify that episode. Check the episode and connection.");
     }
   });
-});
+  standaloneWindow.open();
+  try { review.options = await episodeOptions(authKey, pending.titles); }
+  catch (_) { /* Manual confirmation is available after reconnecting. */ }
+  if (reviewing === review) show();
+}));
+
+setInterval(flushQueue, 30000);
+if (queue.size) flushQueue();
