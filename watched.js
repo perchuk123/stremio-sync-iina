@@ -31,12 +31,18 @@ function encode(bytes) {
   return text;
 }
 
-async function episodeIds(itemId) {
+async function seriesDetails(itemId) {
   const response = await iina.http.get(
     "https://v3-cinemeta.strem.io/meta/series/" + encodeURIComponent(itemId) + ".json"
   );
   const body = response.data || JSON.parse(response.text);
-  return (body.meta.videos || []).slice().sort((a, b) =>
+  if (body.meta?.id !== itemId || !Array.isArray(body.meta.videos)) throw new Error("Series metadata unavailable.");
+  return body.meta;
+}
+
+async function episodeIds(itemId) {
+  const meta = await seriesDetails(itemId);
+  return meta.videos.slice().sort((a, b) =>
     (a.season ?? -1) - (b.season ?? -1) ||
     (a.episode ?? -1) - (b.episode ?? -1) ||
     String(a.released || "").localeCompare(String(b.released || ""))
@@ -73,4 +79,4 @@ function markEpisode(previous, ids, videoId) {
   return ids[last] + ":" + (last + 1) + ":" + encode(zlibSync(bits));
 }
 
-module.exports = { episodeIds, markEpisode };
+module.exports = { episodeIds, seriesDetails, markEpisode };

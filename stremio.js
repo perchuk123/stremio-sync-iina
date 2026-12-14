@@ -1,4 +1,5 @@
 const { http, utils } = iina;
+const { seriesDetails } = require("./watched.js");
 const service = "Stremio Watch Sync";
 const account = "session";
 
@@ -47,6 +48,7 @@ function parseTitle(raw) {
   }
   try { value = decodeURIComponent(value); } catch (_) {}
   value = value.replace(/^www\.[a-z0-9.-]+\.[a-z]{2,}\s*[-–]\s*/i, "");
+  value = value.replace(/^(?:\s*\[[^\]\r\n]+\]\s*[-–—]?\s*)+(?=\S)/, "");
   value = value.replace(/\.(mkv|mp4|avi|mov|m3u8|ts|webm)$/i, "").replace(/[._]/g, " ");
   const episode = value.match(/\bS(\d{1,2})\s*EP?(\d{1,3})(?!\d)/i) ||
                   value.match(/\b(\d{1,2})x(\d{1,3})(?!\d)/i);
@@ -110,12 +112,45 @@ async function episodeFilename(path, titles) {
   }
 }
 
+function titleCandidates(names) {
+  return names.map(parseTitle).filter(value => value && normalize(value.name));
+}
+
+function streamName(path) {
+  const field = /[?&]name=([^&#]*)/i.exec(path || "");
+  if (!field) return null;
+  try { return decodeURIComponent(field[1].replace(/\+/g, " ")); }
+  catch (_) { return null; }
+}
+
+function playbackMatch(item, videoId, season, episode) {
+  const state = item.state || {};
+  const sameVideo = item.type === "movie" || (state.video_id
+    ? state.video_id === videoId
+    : String(state.season) === String(season) && String(state.episode) === String(episode));
+  return { item, videoId, season, episode, offset: sameVideo ? Number(state.timeOffset) / 1000 : 0 };
+}
+
+function createSeries(meta) {
+  return {
+    _id: meta.id, name: meta.name, type: "series", poster: meta.poster || "",
+    posterShape: "poster", removed: false, temp: false,
+    _ctime: new Date().toISOString(), state: {}
+  };
+}
+
 async function identify(authKey, names) {
-  const candidates = names.map(parseTitle).filter(value => value && normalize(value.name));
+  const candidates = titleCandidates(names);
   candidates.sort((a, b) => Number(b.type === "series") - Number(a.type === "series"));
   if (!candidates.length) return null;
   const items = await library(authKey);
   const tried = new Set();
+  const episodes = candidates.filter(candidate => candidate.type === "series");
+  if (new Set(episodes.map(candidate => [candidate.season, candidate.episode].join(":"))).size > 1) {
+    return null;
+  }
+  const verified = new Map();
+  const catalogs = new Map();
   for (const candidate of candidates) {
     const { name, year, type, season, episode, id } = candidate;
     if (candidates[0].type === "series" && type !== "series") break;
@@ -123,6 +158,8 @@ async function identify(authKey, names) {
     if (tried.has(key)) continue;
     tried.add(key);
 
+    if (type === "movie" && !year && items.some(item =>
+      item.type === "series" && normalize(item.name) === normalize(name))) continue;
     const matching = items.filter(item => item.type === type && (
       id ? item._id === id : normalize(item.name) === normalize(name)
     ));
@@ -152,13 +189,63 @@ async function identify(authKey, names) {
     }
     if (!item) continue;
     const videoId = type === "series" ? [item._id, season, episode].join(":") : item._id;
-    const state = item.state || {};
-    const sameVideo = type === "movie" || (state.video_id
-      ? state.video_id === videoId
-      : String(state.season) === String(season) && String(state.episode) === String(episode));
-    return { item, videoId, season, episode, offset: sameVideo ? Number(state.timeOffset) / 1000 : 0 };
+    if (type === "movie") return playbackMatch(item, videoId, season, episode);
+    if (!catalogs.has(item._id)) catalogs.set(item._id, await seriesDetails(item._id));
+    if (catalogs.get(item._id).videos.some(video => video.id === videoId &&
+        Number(video.season) === season && Number(video.episode) === episode)) {
+      verified.set(videoId, playbackMatch(item, videoId, season, episode));
+    }
   }
-  return null;
+  return verified.size === 1 ? verified.values().next().value : null;
 }
 
-module.exports = { api, library, identify, session, storeToken, episodeFilename };
+async function episodeOptions(authKey, titles) {
+  const candidates = titleCandidates(titles);
+  const names = [...new Set(candidates.map(candidate => normalize(candidate.name)))];
+  const items = await library(authKey);
+  const preferred = candidates.find(candidate => candidate.type === "series");
+  const series = items.filter(item => item.type === "series" &&
+    names.some(name => name === normalize(item.name))).slice(0, 4);
+
+  if (!series.length) {
+    const hint = preferred || candidates.find(candidate => /\s/.test(candidate.name));
+    if (hint) {
+      const response = await http.get("https://v3-cinemeta.strem.io/catalog/series/top/search=" +
+        encodeURIComponent(hint.name) + ".json");
+      const body = response.data || JSON.parse(response.text);
+      series.push(...(body.metas || []).filter(meta => normalize(meta.name) === normalize(hint.name))
+        .slice(0, 3).map(createSeries));
+    }
+  }
+
+  const results = await Promise.allSettled(series.map(async item => {
+    const meta = await seriesDetails(item._id);
+    const anchor = preferred?.season || Number(item.state?.season) || 1;
+    return meta.videos.filter(video => video.id && video.season != null && video.episode != null)
+      .sort((a, b) => Math.abs(a.season - anchor) - Math.abs(b.season - anchor) ||
+        a.season - b.season || a.episode - b.episode)
+      .slice(0, 60).map(video => ({
+        id: video.id,
+        label: item.name + " S" + String(video.season).padStart(2, "0") +
+          "E" + String(video.episode).padStart(2, "0") + (video.title || video.name ? " · " + (video.title || video.name) : ""),
+        match: playbackMatch(item, video.id, Number(video.season), Number(video.episode))
+      }));
+  }));
+  return results.flatMap(result => result.status === "fulfilled" ? result.value : []);
+}
+
+async function confirmedEpisode(authKey, value) {
+  const explicit = /^(tt\d+):(\d+):(\d+)$/.exec(value.trim());
+  if (!explicit) {
+    if (parseTitle(value)?.type !== "series") return null;
+    return identify(authKey, [value]);
+  }
+  const [, seriesId, season, episode] = explicit;
+  const [items, meta] = await Promise.all([library(authKey), seriesDetails(seriesId)]);
+  const video = meta.videos.find(entry => entry.id === value.trim());
+  if (!video || Number(video.season) !== Number(season) || Number(video.episode) !== Number(episode)) return null;
+  const item = items.find(entry => entry._id === seriesId && entry.type === "series") || createSeries(meta);
+  return playbackMatch(item, video.id, Number(season), Number(episode));
+}
+
+module.exports = { api, library, identify, session, storeToken, episodeFilename, episodeOptions, confirmedEpisode, streamName };

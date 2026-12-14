@@ -9,5 +9,6 @@
   <li>Pause, close, or switch the video to save progress. During playback, the plugin also saves about every 30 seconds.</li>
 </ol>
 <p>The plugin uses the media title or filename to identify movies and episodes. Episode filenames should include a marker such as S02E03 or S02EP03. The plugin also reads stream headers for supported AIOStreams and TorBox links when IINA shows an opaque URL. Finishing a series episode updates that episode’s watched mark. Videos with ambiguous names may be skipped. Streams must support seeking to resume.</p>
+<p>When IINA cannot verify an episode, choose from the suggested Stremio episodes, enter a title and episode number, or choose Skip Sync to leave the position in IINA only. You can also open the picker from the plugin menu.</p>
 <p>The password is sent to Stremio for sign-in. The session key is kept in the macOS Keychain. To remove the saved session, sign out before removing the plugin from IINA Settings → Plugins.</p>
 <p>The plugin runs inside IINA and uses built-in macOS commands for clipboard access and stream headers. Disable any earlier sync daemon or duplicate plugin before switching to this plugin.</p>

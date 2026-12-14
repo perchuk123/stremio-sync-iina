@@ -1,6 +1,91 @@
-const { core, event, mpv, global, console: log } = iina;
-const { identify, session, episodeFilename } = require("./stremio.js");
+const { core, event, mpv, global, menu, standaloneWindow, console: log } = iina;
+const { identify, session, episodeFilename, episodeOptions, confirmedEpisode, streamName } = require("./stremio.js");
 let playing = null;
+let choice = null;
+let pickerLoaded = false;
+
+function sendChoices() {
+  if (!choice) return;
+  standaloneWindow.postMessage("choices", {
+    entries: choice.options.map(({ id, label }) => ({ id, label })),
+    message: choice.loading ? "Looking up possible episodes…" :
+      choice.options.length ? "Confirm which episode you are watching." :
+      "No reliable suggestions. Enter the episode or skip syncing this file."
+  });
+}
+
+function closePicker() {
+  choice = null;
+  standaloneWindow.close();
+}
+
+async function chooseEpisode(playback) {
+  if (choice?.playback === playback) {
+    standaloneWindow.open();
+    return;
+  }
+  playback.prompted = true;
+  const pending = { playback, options: [], loading: true, confirming: false };
+  choice = pending;
+  if (!pickerLoaded) {
+    standaloneWindow.loadFile("episode-picker.html");
+    standaloneWindow.onMessage("ready", sendChoices);
+    standaloneWindow.onMessage("skip", () => {
+      if (choice) choice.playback.skipSync = true;
+      closePicker();
+    });
+    standaloneWindow.onMessage("confirm", async ({ id, manual }) => {
+      const current = choice;
+      if (!current || current.confirming) return;
+      current.confirming = true;
+      try {
+        const match = manual
+          ? await confirmedEpisode(current.playback.authKey, manual)
+          : current.options.find(option => option.id === id)?.match;
+        if (current !== choice) return;
+        if (!match || current.playback.authKey !== session()) {
+          standaloneWindow.postMessage("error", "Stremio could not verify that episode. Check the title and episode number.");
+          return;
+        }
+        current.playback.skipSync = false;
+        current.playback.savedAt = null;
+        if (playing === current.playback) {
+          setMatch(current.playback, match);
+          update(current.playback);
+        } else {
+          current.playback.match = match;
+          current.playback.blockSave = false;
+          save(current.playback);
+        }
+        closePicker();
+      } catch (_) {
+        if (current === choice) standaloneWindow.postMessage("error", "Could not verify the episode. Try again.");
+      } finally {
+        current.confirming = false;
+      }
+    });
+    standaloneWindow.setProperty({ title: "Choose Stremio Episode" });
+    standaloneWindow.setFrame(510, 280, null, null);
+    pickerLoaded = true;
+  }
+  standaloneWindow.open();
+  sendChoices();
+  try {
+    const path = playing === playback ? mpv.getString("path") : "";
+    const hints = playback.titles || (path
+      ? [mpv.getString("media-title"), mpv.getString("filename"), path, streamName(path)]
+      : []);
+    pending.options = await episodeOptions(playback.authKey, hints);
+  } catch (_) {
+    pending.options = [];
+  }
+  pending.loading = false;
+  if (choice === pending && !pending.confirming) sendChoices();
+}
+
+menu.addItem(menu.item("Choose Stremio Episode…", () => {
+  if (playing) chooseEpisode(playing);
+}));
 
 function capture(playback) {
   const pos = mpv.getNumber("time-pos");
@@ -12,7 +97,7 @@ function capture(playback) {
 }
 
 function save(playback) {
-  if (!playback || !playback.match || playback.blockSave || playback.position < 1 ||
+  if (!playback || !playback.match || playback.skipSync || playback.blockSave || playback.position < 1 ||
       session() !== playback.authKey ||
       !playback.duration || playback.savedAt === Math.floor(playback.position)) return;
   playback.savedAt = Math.floor(playback.position);
@@ -29,6 +114,9 @@ function save(playback) {
 function finish() {
   if (!playing) return;
   save(playing);
+  if (!playing.match && !playing.prompted && playing.position >= 8 && playing.duration > 60) {
+    chooseEpisode(playing);
+  }
   clearInterval(playing.timer);
   playing = null;
 }
@@ -37,7 +125,12 @@ function update(playback) {
   if (playing !== playback) return;
   capture(playback);
   if (!playback.match) {
-    resolve(playback);
+    if (playback.needsChoice && !playback.prompted && playback.duration > 60 &&
+        (playback.position >= 12 || (playback.position >= 1 && mpv.getFlag("pause")))) {
+      chooseEpisode(playback);
+    } else if (!playback.needsChoice && !playback.skipSync) {
+      resolve(playback);
+    }
     return;
   }
 
@@ -63,6 +156,13 @@ function update(playback) {
   }
 }
 
+function setMatch(playback, match) {
+  playback.match = match;
+  playback.blockSave = match.offset > 0 && match.offset < playback.duration * 0.90 &&
+                       playback.position < match.offset - 0.35;
+  playback.seekUntil = Date.now() + (playback.position < 15 ? 30000 : 0);
+}
+
 async function resolve(playback) {
   if (playback.resolving || playback.lookups >= 3 || Date.now() < playback.nextLookup) return;
   if (playback.duration <= 60) return;
@@ -70,7 +170,8 @@ async function resolve(playback) {
   playback.lookups += 1;
   try {
     const path = mpv.getString("path");
-    const titles = [mpv.getString("media-title"), mpv.getString("filename"), path];
+    const titles = [mpv.getString("media-title"), mpv.getString("filename"), path, streamName(path)];
+    playback.titles = titles;
     if (!playback.filenameChecked) {
       playback.episodeName = await episodeFilename(path, titles);
       playback.filenameChecked = true;
@@ -79,15 +180,15 @@ async function resolve(playback) {
     const match = await identify(playback.authKey, [playback.episodeName, ...titles]);
     if (playing !== playback) return;
     if (!match) {
-      if (playback.lookups >= 3) log.log("No matching Stremio title for this video.");
+      playback.needsChoice = true;
       return;
     }
-    playback.match = match;
-    playback.blockSave = match.offset > 0 && match.offset < playback.duration * 0.90 &&
-                         playback.position < match.offset - 0.35;
-    playback.seekUntil = Date.now() + (playback.position < 15 ? 30000 : 0);
+    if (!playback.skipSync && !playback.match && choice?.playback !== playback) setMatch(playback, match);
   } catch (_) {
-    if (playback.lookups >= 3) log.log("Could not read the Stremio library. Check the account connection.");
+    if (playback.lookups >= 3) {
+      playback.needsChoice = true;
+      log.log("Could not verify the Stremio episode automatically.");
+    }
   } finally {
     playback.resolving = false;
     playback.nextLookup = Date.now() + 2000;
@@ -115,6 +216,7 @@ event.on("mpv.pause.changed", paused => {
   if (paused && playing) update(playing);
 });
 global.onMessage("account-changed", () => {
+  if (choice) closePicker();
   if (playing) {
     clearInterval(playing.timer);
     playing = null;

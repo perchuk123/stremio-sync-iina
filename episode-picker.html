@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Choose Stremio Episode</title>
+<style>
+  :root { color-scheme: light dark; font: 14px -apple-system, system-ui, sans-serif; }
+  body { margin: 22px 26px; }
+  h1 { font-size: 19px; margin: 0 0 12px; }
+  label { display: grid; gap: 5px; margin-bottom: 12px; }
+  input, select, button { font: inherit; padding: 5px 7px; }
+  p { margin: 10px 0; }
+</style>
+<h1>Choose Stremio Episode</h1>
+<form id="form">
+  <label id="options" hidden>Suggested episodes
+    <select id="episode"><option value="">Choose an episode</option></select>
+  </label>
+  <label>Enter a title and episode or a Stremio video ID
+    <input id="manual" placeholder="Blue Box S02E03" autocomplete="off">
+  </label>
+  <button id="confirm">Confirm Episode</button>
+  <button type="button" id="skip">Skip Sync</button>
+</form>
+<p id="status" role="status"></p>
+<script src="episode-picker.js"></script>
+</html>

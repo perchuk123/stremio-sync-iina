@@ -11,6 +11,10 @@ Save and resume Stremio progress for movies, TV, and anime played in IINA on mac
 
 You can also download the `.iinaplgz` installer from [GitHub Releases](https://github.com/perchuk123/stremio-sync-iina/releases/latest).
 
+## Episode verification
+
+The plugin verifies a series episode against Cinemeta before writing progress. If the match is uncertain, IINA offers a picker with likely episodes. You can also enter a title such as `Blue Box S02E03` or an IMDb-based Stremio video ID such as `tt32639706:2:3`. Choose **Skip Sync** to keep the playback position in IINA only. Use **Plugin → Stremio Watch Sync → Choose Stremio Episode** to open the picker manually.
+
 ## Updates
 
 IINA can check GitHub for newer versions and prompt you to install them. If you installed version 1.1.1 or earlier, install version 1.1.2 once to receive future update checks.
