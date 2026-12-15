@@ -41,6 +41,7 @@ function startIINA() {
   const timers = {};
   const web = {};
   const api = {
+    core: { osd() {} },
     preferences: { get: key => prefs[key], set: (key, value) => { prefs[key] = value; },
       sync: () => { disk = structuredClone(prefs); } },
     utils: { keychainRead: () => "fixture-account" },
@@ -193,6 +194,34 @@ function startIINA() {
   await tick();
   assert.equal(lastMovieWrite._id, earlierMovie.id);
   assert.equal(lastMovieWrite.state.timeOffset, 450000);
+  position = 0;
+  pathOverride = "https://example.test/opaque#stremio-id=" + remake.id;
+  iina = startIINA();
+  iina.events["mpv.file-loaded"]();
+  await tick();
+  iina.timers[500]();
+  assert.equal(seekAttempts, 1, "An explicit movie ID restores its saved position");
+  position = 120;
+  iina.timers[500]();
+  position = 245;
+  iina.events["iina.window-will-close"]();
+  await tick();
+  assert.equal(lastMovieWrite._id, remake.id);
+  assert.equal(lastMovieWrite.state.timeOffset, 245000);
+  assert.equal(iina.web.choices, undefined);
+
+  pathOverride = "https://example.test/opaque";
+  iina = startIINA();
+  position = 0;
+  iina.events["mpv.file-loaded"]();
+  await tick();
+  position = 246;
+  iina.menus["Match Stremio Playback…"]();
+  await iina.messages.confirm({ movieLink: "https://web.stremio.com/#/detail/movie/" + remake.id });
+  await tick();
+  assert.equal(lastMovieWrite.state.timeOffset, 246000);
+  console.log("Exact stream ID resume and pasted Stremio link save passed.");
+
   console.log("Movie search, remake selection, active playback save, and save after closing playback passed.");
   console.log("Offline checkpoint, restart, retry, episode completion, newer bookmark, and manual verification passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

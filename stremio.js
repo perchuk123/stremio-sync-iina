@@ -139,6 +139,38 @@ function createSeries(meta) {
   };
 }
 
+function movieIdFromLink(value) {
+  const input = String(value || "").trim();
+  const direct = /^(tt\d+)$/i.exec(input);
+  const details = /^(?:stremio:\/\/\/|https:\/\/web\.stremio\.com\/(?:#\/)?)(?:detail|details)\/movie\/(tt\d+)(?=[/?#]|$)/i.exec(input);
+  return (direct || details)?.[1].toLowerCase() || null;
+}
+
+function movieIdFromStream(path) {
+  const context = /#stremio-id=(tt\d+)$/i.exec(path || "");
+  return /^https?:\/\//i.test(path || "") && context ? context[1].toLowerCase() : null;
+}
+
+async function confirmedMovie(authKey, value) {
+  const id = movieIdFromLink(value);
+  if (!id) return null;
+  const items = await library(authKey);
+  const saved = items.find(item => item._id === id && item.type === "movie");
+  if (saved) return playbackMatch(saved, id);
+  let meta;
+  try {
+    const response = await http.get("https://v3-cinemeta.strem.io/meta/movie/" + id + ".json");
+    meta = (response.data || JSON.parse(response.text)).meta;
+  } catch (_) {
+    return null;
+  }
+  if (meta?.id !== id || meta.type !== "movie" || !meta.name) return null;
+  return playbackMatch({
+    _id: id, name: meta.name, type: "movie", poster: meta.poster || "", posterShape: "poster",
+    removed: false, temp: false, _ctime: new Date().toISOString(), state: {}
+  }, id);
+}
+
 async function identify(authKey, names) {
   const candidates = titleCandidates(names);
   candidates.sort((a, b) => Number(b.type === "series") - Number(a.type === "series"));
@@ -281,4 +313,4 @@ async function movieOptions(authKey, query) {
   return Array.from(candidates.values()).slice(0, 30);
 }
 
-module.exports = { api, library, identify, session, storeToken, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions };
+module.exports = { api, library, identify, session, storeToken, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions, confirmedMovie, movieIdFromStream };

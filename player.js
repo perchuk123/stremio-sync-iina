@@ -1,5 +1,5 @@
 const { core, event, mpv, global, menu, standaloneWindow, console: log } = iina;
-const { identify, session, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions } = require("./stremio.js");
+const { identify, session, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions, confirmedMovie, movieIdFromStream } = require("./stremio.js");
 let playing = null;
 let choice = null;
 let pickerLoaded = false;
@@ -54,24 +54,24 @@ async function chooseEpisode(playback) {
         }
       }
     });
-    standaloneWindow.onMessage("confirm", async ({ id, manual, movie }) => {
+    standaloneWindow.onMessage("confirm", async ({ id, manual, movie, movieLink }) => {
       const current = choice;
       if (!current || current.confirming) return;
       current.confirming = true;
       try {
-        const match = movie ? current.movies.find(option => option.id === id)?.match : manual
+        const match = movieLink ? await confirmedMovie(current.playback.authKey, movieLink) : movie ? current.movies.find(option => option.id === id)?.match : manual
           ? await confirmedEpisode(current.playback.authKey, manual)
           : current.options.find(option => option.id === id)?.match;
         if (current !== choice) return;
         if (!match || current.playback.authKey !== session()) {
-          standaloneWindow.postMessage("error", movie ? "Choose a movie from the search results." : "Stremio could not verify that episode. Check the title and episode number.");
+          standaloneWindow.postMessage("error", movieLink ? "Could not verify that Stremio movie link or IMDb ID." : movie ? "Choose a movie from the search results." : "Stremio could not verify that episode. Check the title and episode number.");
           return;
         }
         current.playback.skipSync = false;
         current.playback.savedAt = null;
         if (playing === current.playback) {
           capture(current.playback);
-          const hasMovieProgress = movie && current.playback.position >= 5;
+          const hasMovieProgress = (movie || movieLink) && current.playback.position >= 5;
           setMatch(current.playback, match);
           if (hasMovieProgress) current.playback.blockSave = false;
           save(current.playback);
@@ -221,6 +221,15 @@ async function resolve(playback) {
   playback.lookups += 1;
   try {
     const path = mpv.getString("path");
+    const movieId = movieIdFromStream(path);
+    if (movieId) {
+      const exact = await confirmedMovie(playback.authKey, movieId);
+      if (playing !== playback) return;
+      if (exact) {
+        if (!playback.skipSync && !playback.match && choice?.playback !== playback) setMatch(playback, exact);
+        return;
+      }
+    }
     const titles = [mpv.getString("media-title"), mpv.getString("filename"), path, streamName(path)];
     playback.titles = titles;
     if (!playback.episodeName && path && (!playback.filenameChecked || playback.lookups === 3)) {

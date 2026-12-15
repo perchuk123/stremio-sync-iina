@@ -6,8 +6,11 @@ const status = document.getElementById("status");
 
 iina.onMessage("choices", ({ entries, message, allowMovies, resetMovies }) => {
   movieSearch.hidden = !allowMovies;
+  movieLink.hidden = !allowMovies;
   if (!allowMovies || resetMovies) {
     movieSearch.reset();
+    movieLink.reset();
+    movieLinkConfirm.disabled = false;
     movieStatus.textContent = "";
     movieSelect.hidden = true;
   }
@@ -23,6 +26,7 @@ iina.onMessage("error", message => {
   status.textContent = message;
   confirm.disabled = false;
   movieConfirm.disabled = false;
+  movieLinkConfirm.disabled = false;
 });
 document.getElementById("form").addEventListener("submit", event => {
   event.preventDefault();
@@ -60,5 +64,15 @@ movieSelect.addEventListener("submit", event => {
   if (!movieResult.value) return;
   movieConfirm.disabled = true;
   iina.postMessage("confirm", { id: movieResult.value, movie: true });
+});
+const movieLink = document.getElementById("movie-link");
+const movieLinkConfirm = document.getElementById("movie-link-confirm");
+movieLink.addEventListener("submit", event => {
+  event.preventDefault();
+  const value = document.getElementById("movie-link-value").value.trim();
+  if (!value) return;
+  movieLinkConfirm.disabled = true;
+  status.textContent = "Verifying the movie…";
+  iina.postMessage("confirm", { movieLink: value });
 });
 iina.postMessage("ready");

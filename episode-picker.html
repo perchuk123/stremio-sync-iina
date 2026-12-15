@@ -11,8 +11,14 @@
   p { margin: 10px 0; }
 </style>
 <h1 id="heading">Choose Stremio Episode</h1>
+<form id="movie-link" hidden>
+  <label>Stremio movie link or IMDb ID
+    <input id="movie-link-value" placeholder="Paste a Stremio movie link or tt ID" required maxlength="400" autocomplete="off">
+  </label>
+  <button id="movie-link-confirm">Use Movie ID</button>
+</form>
 <form id="movie-search" hidden>
-  <label>Movie title
+  <label>Search by movie title
     <input id="movie-query" type="search" placeholder="Search Stremio movies" required minlength="2" maxlength="160">
   </label>
   <button>Search Movies</button>

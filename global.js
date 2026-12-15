@@ -1,5 +1,5 @@
 const { menu, standaloneWindow, utils, global, preferences, console: log } = iina;
-const { api, library, session, storeToken, identify, episodeOptions, confirmedEpisode, movieOptions } = require("./stremio.js");
+const { api, library, session, storeToken, identify, episodeOptions, confirmedEpisode, movieOptions, confirmedMovie } = require("./stremio.js");
 const { episodeIds, markEpisode } = require("./watched.js");
 let accountWindowLoaded = false;
 let accountBusy = false;
@@ -226,9 +226,9 @@ menu.addItem(menu.item("Review Offline Progress…", async () => {
       }
     }
   });
-  standaloneWindow.onMessage("confirm", async ({ id, manual, movie }) => {
+  standaloneWindow.onMessage("confirm", async ({ id, manual, movie, movieLink }) => {
     try {
-      const match = movie ? review.movies.find(option => option.id === id)?.match :
+      const match = movieLink ? await confirmedMovie(authKey, movieLink) : movie ? review.movies.find(option => option.id === id)?.match :
         manual ? await confirmedEpisode(authKey, manual) :
         review.options.find(option => option.id === id)?.match;
       if (reviewing !== review || authKey !== session()) return;
