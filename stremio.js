@@ -248,4 +248,37 @@ async function confirmedEpisode(authKey, value) {
   return playbackMatch(item, video.id, Number(season), Number(episode));
 }
 
-module.exports = { api, library, identify, session, storeToken, episodeFilename, episodeOptions, confirmedEpisode, streamName };
+async function movieOptions(authKey, query) {
+  const term = query.trim();
+  if (term.length < 2 || term.length > 160) return [];
+  const [items, response] = await Promise.allSettled([
+    library(authKey),
+    http.get("https://v3-cinemeta.strem.io/catalog/movie/top/search=" +
+      encodeURIComponent(term) + ".json")
+  ]);
+  if (items.status !== "fulfilled" && response.status !== "fulfilled") throw items.reason;
+  const saved = items.status === "fulfilled" ? items.value : [];
+  const result = response.status === "fulfilled" ? response.value : null;
+  const catalog = result ? (result.data || JSON.parse(result.text)).metas || [] : [];
+  const needle = normalize(term);
+  const candidates = new Map();
+  for (const meta of catalog) {
+    if (!/^tt\d+$/.test(meta.id) || !meta.name) continue;
+    const item = saved.find(entry => entry._id === meta.id && entry.type === "movie") || {
+      _id: meta.id, name: meta.name, type: "movie", poster: meta.poster || "",
+      posterShape: "poster", removed: false, temp: false, _ctime: new Date().toISOString(), state: {}
+    };
+    const year = meta.releaseInfo || meta.year;
+    candidates.set(meta.id, { id: meta.id, label: year ? item.name + " (" + year + ")" : item.name,
+      match: playbackMatch(item, meta.id) });
+  }
+  for (const item of saved) {
+    if (item.type !== "movie" || candidates.has(item._id) || !needle ||
+        !normalize(item.name).includes(needle)) continue;
+    candidates.set(item._id, { id: item._id, label: item.name + " · Stremio library",
+      match: playbackMatch(item, item._id) });
+  }
+  return Array.from(candidates.values()).slice(0, 30);
+}
+
+module.exports = { api, library, identify, session, storeToken, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions };

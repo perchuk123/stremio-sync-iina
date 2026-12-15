@@ -1,5 +1,5 @@
 const { menu, standaloneWindow, utils, global, preferences, console: log } = iina;
-const { api, library, session, storeToken, identify, episodeOptions, confirmedEpisode } = require("./stremio.js");
+const { api, library, session, storeToken, identify, episodeOptions, confirmedEpisode, movieOptions } = require("./stremio.js");
 const { episodeIds, markEpisode } = require("./watched.js");
 let accountWindowLoaded = false;
 let accountBusy = false;
@@ -190,29 +190,46 @@ menu.addItem(menu.item("Review Offline Progress…", async () => {
     utils.ask("There is no offline episode waiting for confirmation.");
     return;
   }
-  const review = { entry: pending, options: [] };
+  const review = { entry: pending, options: [], movies: [], search: 0 };
   reviewing = review;
   accountWindowLoaded = false;
   standaloneWindow.loadFile("episode-picker.html");
   standaloneWindow.setProperty({ title: "Review Offline Progress" });
-  standaloneWindow.setFrame(510, 280, null, null);
-  const show = () => standaloneWindow.postMessage("choices", {
+  standaloneWindow.setFrame(510, 460, null, null);
+  const show = (resetMovies = false) => standaloneWindow.postMessage("choices", {
+    allowMovies: true, resetMovies,
     entries: review.options.map(({ id, label }) => ({ id, label })),
-    message: "Confirm the episode for " + pending.titles[pending.titles.length - 1]
+    message: "Confirm the movie or episode for " + pending.titles[pending.titles.length - 1]
   });
   const close = () => {
     reviewing = null;
     standaloneWindow.close();
   };
-  standaloneWindow.onMessage("ready", show);
+  standaloneWindow.onMessage("ready", () => show(true));
   standaloneWindow.onMessage("skip", () => {
     if (queue.get(pending.localKey) === pending) queue.delete(pending.localKey);
     persistQueue();
     close();
   });
-  standaloneWindow.onMessage("confirm", async ({ id, manual }) => {
+  standaloneWindow.onMessage("search-movies", async ({ query }) => {
+    if (reviewing !== review || typeof query !== "string") return;
+    const request = ++review.search;
+    review.movies = [];
     try {
-      const match = manual ? await confirmedEpisode(authKey, manual) :
+      const options = await movieOptions(authKey, query);
+      if (reviewing !== review || request !== review.search) return;
+      review.movies = options;
+      standaloneWindow.postMessage("movies", { entries: options.map(({ id, label }) => ({ id, label })) });
+    } catch (_) {
+      if (reviewing === review && request === review.search) {
+        standaloneWindow.postMessage("movies", { entries: [], error: "Could not search Stremio. Try again." });
+      }
+    }
+  });
+  standaloneWindow.onMessage("confirm", async ({ id, manual, movie }) => {
+    try {
+      const match = movie ? review.movies.find(option => option.id === id)?.match :
+        manual ? await confirmedEpisode(authKey, manual) :
         review.options.find(option => option.id === id)?.match;
       if (reviewing !== review || authKey !== session()) return;
       if (!match || queue.get(pending.localKey) !== pending) throw new Error();
@@ -221,7 +238,7 @@ menu.addItem(menu.item("Review Offline Progress…", async () => {
       close();
       flushQueue();
     } catch (_) {
-      if (reviewing === review) standaloneWindow.postMessage("error", "Could not verify that episode. Check the episode and connection.");
+      if (reviewing === review) standaloneWindow.postMessage("error", "Could not verify the selection. Try again.");
     }
   });
   standaloneWindow.open();

@@ -20,6 +20,17 @@ let cloud = {
   state: { watched: episodes[5].id + ":6:" + zlib.deflateSync(Buffer.from([63, 0])).toString("base64") }
 };
 let writes = 0;
+let pathOverride = "";
+const remake = { id: "tt0096754", name: "Always", releaseInfo: "1989" };
+const earlierMovie = { id: "tt0036834", name: "Always", releaseInfo: "1944" };
+const movie = { _id: remake.id, type: "movie", name: remake.name,
+  state: { video_id: remake.id, timeOffset: 120000 } };
+let lastMovieWrite;
+let seekAttempts = 0;
+let clock = Date.now();
+class TestDate extends Date {
+  static now() { return clock; }
+}
 
 function startIINA() {
   const prefs = structuredClone(disk);
@@ -28,6 +39,7 @@ function startIINA() {
   const menus = {};
   const messages = {};
   const timers = {};
+  const web = {};
   const api = {
     preferences: { get: key => prefs[key], set: (key, value) => { prefs[key] = value; },
       sync: () => { disk = structuredClone(prefs); } },
@@ -35,28 +47,31 @@ function startIINA() {
     http: {
       async post(url, { data }) {
         if (!online) throw new Error("Offline");
-        if (url.endsWith("/datastoreGet")) return { data: { result: [structuredClone(cloud)] } };
+        if (url.endsWith("/datastoreGet")) return { data: { result: [structuredClone(cloud), structuredClone(movie)] } };
         assert.ok(url.endsWith("/datastorePut"));
         if (rejectWrite) throw new Error("Connection lost");
-        cloud = structuredClone(data.changes[0]);
+        const change = structuredClone(data.changes[0]);
+        if (change.type === "movie") lastMovieWrite = change;
+        else cloud = change;
         writes += 1;
         return { data: { result: {} } };
       },
       async get(url) {
         if (!online) throw new Error("Offline");
         if (url.includes("/meta/series/")) return { data: { meta: { id: seriesId, videos: episodes } } };
-        return { data: { metas: [] } };
+        return { data: { metas: url.endsWith("/search=Always.json") && url.includes("/movie/") ? [remake, earlierMovie] : [] } };
       }
     },
     event: { on: (name, fn) => { events[name] = fn; } },
     mpv: {
-      getString: key => key === "path" ? "/Downloads/" + title + ".mkv" : title,
+      getString: key => key === "path" ? (pathOverride || "/Downloads/" + title + ".mkv") : title,
       getNumber: key => key === "duration" ? 1440 : position,
-      getFlag: () => false
+      getFlag: key => key === "seekable",
+      command: () => { seekAttempts += 1; }
     },
     menu: { item: (name, run) => ({ name, run }), addItem: ({ name, run }) => { menus[name] = run; } },
     standaloneWindow: {
-      loadFile() {}, setFrame() {}, setProperty() {}, open() {}, close() {}, postMessage() {},
+      loadFile() {}, setFrame() {}, setProperty() {}, open() {}, close() {}, postMessage(name, value) { web[name] = value; },
       onMessage: (name, run) => { messages[name] = run; }
     },
     console: { log() {} }
@@ -64,7 +79,7 @@ function startIINA() {
   function run(file, iina) {
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(new URL("../" + file, "file://" + __filename), "utf8"), {
-      iina, module, require: name => run(name, iina),
+      Date: TestDate, iina, module, require: name => run(name, iina),
       setInterval: (fn, delay) => { timers[delay] = fn; return delay; },
       clearInterval: delay => { delete timers[delay]; }
     }, { filename: file });
@@ -72,7 +87,7 @@ function startIINA() {
   }
   run("global.js", { ...api, global: { onMessage: (name, fn) => { handlers[name] = fn; } } });
   run("player.js", { ...api, global: { onMessage() {}, postMessage: (name, data) => handlers[name](data) } });
-  return { events, timers, menus, messages };
+  return { events, timers, menus, messages, web };
 }
 
 (async () => {
@@ -142,5 +157,42 @@ function startIINA() {
   assert.equal(cloud.state.video_id, episode8);
   assert.equal(cloud.state.timeOffset, 321000);
   assert.equal(Object.values(disk)[0], "[]");
+  title = "opaque movie filename";
+  pathOverride = "https://example.test/opaque";
+  position = 0;
+  iina = startIINA();
+  iina.events["mpv.file-loaded"]();
+  await tick();
+  position = 384;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    clock += 3000;
+    iina.timers[500]();
+    await tick();
+  }
+  assert.equal(iina.web.choices.allowMovies, true);
+  await iina.messages["search-movies"]({ query: "Always" });
+  assert.deepEqual(Array.from(iina.web.movies.entries, entry => entry.label), ["Always (1989)", "Always (1944)"]);
+  assert.equal(writes, 3);
+  await iina.messages.confirm({ movie: true, id: "tt123456" });
+  assert.equal(writes, 3);
+  await iina.messages.confirm({ movie: true, id: remake.id });
+  await tick();
+  assert.equal(lastMovieWrite._id, remake.id);
+  assert.equal(lastMovieWrite.state.timeOffset, 384000);
+  assert.equal(lastMovieWrite.state.flaggedWatched, 0);
+  assert.equal(seekAttempts, 0);
+
+  position = 0;
+  iina.events["mpv.file-loaded"]();
+  await tick();
+  position = 450;
+  iina.events["iina.window-will-close"]();
+  await tick();
+  await iina.messages["search-movies"]({ query: "Always" });
+  await iina.messages.confirm({ movie: true, id: earlierMovie.id });
+  await tick();
+  assert.equal(lastMovieWrite._id, earlierMovie.id);
+  assert.equal(lastMovieWrite.state.timeOffset, 450000);
+  console.log("Movie search, remake selection, active playback save, and save after closing playback passed.");
   console.log("Offline checkpoint, restart, retry, episode completion, newer bookmark, and manual verification passed.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

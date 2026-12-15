@@ -13,7 +13,7 @@ You can also download the `.iinaplgz` installer from [GitHub Releases](https://g
 
 ## Episode verification
 
-The plugin verifies a series episode against Cinemeta before writing progress. If the match is uncertain, IINA offers a picker with likely episodes. You can also enter a title such as `Blue Box S02E03` or an IMDb-based Stremio video ID such as `tt32639706:2:3`. Choose **Skip Sync** to keep the playback position in IINA only. Use **Plugin → Stremio Watch Sync → Choose Stremio Episode** to open the picker manually.
+The plugin verifies a series episode against Cinemeta before writing progress. If the match is uncertain, IINA offers a picker with likely episodes. You can also enter a title such as `Blue Box S02E03` or an IMDb-based Stremio video ID such as `tt32639706:2:3`. Choose **Skip Sync** to keep the playback position in IINA only. Use **Plugin → Stremio Watch Sync → Match Stremio Playback** to open the picker manually. If a movie is missing a match, search by title, choose the correct release by year, and select **Confirm Movie** to sync your current playback position.
 
 ## Watching downloaded episodes offline
 

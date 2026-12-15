@@ -1,16 +1,17 @@
 const { core, event, mpv, global, menu, standaloneWindow, console: log } = iina;
-const { identify, session, episodeFilename, episodeOptions, confirmedEpisode, streamName } = require("./stremio.js");
+const { identify, session, episodeFilename, episodeOptions, confirmedEpisode, streamName, movieOptions } = require("./stremio.js");
 let playing = null;
 let choice = null;
 let pickerLoaded = false;
 
-function sendChoices() {
+function sendChoices(resetMovies = false) {
   if (!choice) return;
   standaloneWindow.postMessage("choices", {
+    allowMovies: true, resetMovies,
     entries: choice.options.map(({ id, label }) => ({ id, label })),
     message: choice.loading ? "Looking up possible episodes…" :
-      choice.options.length ? "Confirm which episode you are watching." :
-      "No reliable suggestions. Enter the episode or skip syncing this file."
+      choice.options.length ? "Choose an episode or search for a movie." :
+      "Search for the movie or enter the episode you watched."
   });
 }
 
@@ -25,11 +26,11 @@ async function chooseEpisode(playback) {
     return;
   }
   playback.prompted = true;
-  const pending = { playback, options: [], loading: true, confirming: false };
+  const pending = { playback, options: [], movies: [], search: 0, loading: true, confirming: false };
   choice = pending;
   if (!pickerLoaded) {
     standaloneWindow.loadFile("episode-picker.html");
-    standaloneWindow.onMessage("ready", sendChoices);
+    standaloneWindow.onMessage("ready", () => sendChoices(true));
     standaloneWindow.onMessage("skip", () => {
       if (choice) {
         choice.playback.skipSync = true;
@@ -37,23 +38,43 @@ async function chooseEpisode(playback) {
       }
       closePicker();
     });
-    standaloneWindow.onMessage("confirm", async ({ id, manual }) => {
+    standaloneWindow.onMessage("search-movies", async ({ query }) => {
+      const current = choice;
+      if (!current || current.confirming || typeof query !== "string") return;
+      const request = ++current.search;
+      current.movies = [];
+      try {
+        const options = await movieOptions(current.playback.authKey, query);
+        if (choice !== current || request !== current.search) return;
+        current.movies = options;
+        standaloneWindow.postMessage("movies", { entries: options.map(({ id, label }) => ({ id, label })) });
+      } catch (_) {
+        if (choice === current && request === current.search) {
+          standaloneWindow.postMessage("movies", { entries: [], error: "Could not search Stremio. Try again." });
+        }
+      }
+    });
+    standaloneWindow.onMessage("confirm", async ({ id, manual, movie }) => {
       const current = choice;
       if (!current || current.confirming) return;
       current.confirming = true;
       try {
-        const match = manual
+        const match = movie ? current.movies.find(option => option.id === id)?.match : manual
           ? await confirmedEpisode(current.playback.authKey, manual)
           : current.options.find(option => option.id === id)?.match;
         if (current !== choice) return;
         if (!match || current.playback.authKey !== session()) {
-          standaloneWindow.postMessage("error", "Stremio could not verify that episode. Check the title and episode number.");
+          standaloneWindow.postMessage("error", movie ? "Choose a movie from the search results." : "Stremio could not verify that episode. Check the title and episode number.");
           return;
         }
         current.playback.skipSync = false;
         current.playback.savedAt = null;
         if (playing === current.playback) {
+          capture(current.playback);
+          const hasMovieProgress = movie && current.playback.position >= 5;
           setMatch(current.playback, match);
+          if (hasMovieProgress) current.playback.blockSave = false;
+          save(current.playback);
           update(current.playback);
         } else {
           current.playback.match = match;
@@ -62,17 +83,17 @@ async function chooseEpisode(playback) {
         }
         closePicker();
       } catch (_) {
-        if (current === choice) standaloneWindow.postMessage("error", "Could not verify the episode. Try again.");
+        if (current === choice) standaloneWindow.postMessage("error", "Could not verify the selection. Try again.");
       } finally {
         current.confirming = false;
       }
     });
-    standaloneWindow.setProperty({ title: "Choose Stremio Episode" });
-    standaloneWindow.setFrame(510, 280, null, null);
+    standaloneWindow.setProperty({ title: "Match Stremio Playback" });
+    standaloneWindow.setFrame(510, 460, null, null);
     pickerLoaded = true;
   }
   standaloneWindow.open();
-  sendChoices();
+  sendChoices(true);
   try {
     const path = playing === playback ? mpv.getString("path") : "";
     const hints = playback.titles || (path
@@ -86,7 +107,7 @@ async function chooseEpisode(playback) {
   if (choice === pending && !pending.confirming) sendChoices();
 }
 
-menu.addItem(menu.item("Choose Stremio Episode…", () => {
+menu.addItem(menu.item("Match Stremio Playback…", () => {
   if (playing) chooseEpisode(playing);
 }));
 

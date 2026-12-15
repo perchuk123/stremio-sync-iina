@@ -10,7 +10,20 @@
   input, select, button { font: inherit; padding: 5px 7px; }
   p { margin: 10px 0; }
 </style>
-<h1>Choose Stremio Episode</h1>
+<h1 id="heading">Choose Stremio Episode</h1>
+<form id="movie-search" hidden>
+  <label>Movie title
+    <input id="movie-query" type="search" placeholder="Search Stremio movies" required minlength="2" maxlength="160">
+  </label>
+  <button>Search Movies</button>
+  <p id="movie-status" role="status"></p>
+</form>
+<form id="movie-select" hidden>
+  <label>Matching movies
+    <select id="movie-result" required></select>
+  </label>
+  <button id="movie-confirm">Confirm Movie</button>
+</form>
 <form id="form">
   <label id="options" hidden>Suggested episodes
     <select id="episode"><option value="">Choose an episode</option></select>
